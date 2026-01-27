@@ -54,7 +54,7 @@ class Compose(Flow):
         self.flows = nn.ModuleList(flows)
 
     @staticmethod
-    def _maybe_tqdm(iterable, desc, verbose):
+    def _maybe_tqdm(iterable, desc, verbose=False):
         return tqdm(iterable, desc=desc) if verbose else iterable
 
     def forward(self, x, **kwargs):

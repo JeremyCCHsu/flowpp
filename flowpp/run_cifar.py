@@ -108,7 +108,9 @@ def main():
     parser.add_argument("--save_samples", type=str, default=None)
     parser.add_argument("--logdir", type=str, default="./logs/cifar10")
     parser.add_argument("--batch_size", type=int, default=64)
-    parser.add_argument("--init_batch_size", type=int, default=128)
+    parser.add_argument("--val_batch_size", type=int, default=16)
+    parser.add_argument("--init_batch_size", type=int, default=32)
+    parser.add_argument("--eval_every", type=int, default=1)
     parser.add_argument("--data_root", type=str, default="./data")
     args = parser.parse_args()
 
@@ -149,9 +151,10 @@ def main():
         seed=0,
         init_bs=args.init_batch_size,
         total_bs=args.batch_size,
+        val_bs=args.val_batch_size,
         ema_decay=ema_decay,
         steps_per_log=100,
-        epochs_per_val=1,
+        epochs_per_val=args.eval_every,
         max_grad_norm=1.0,
         dataset_root=args.data_root,
     )
