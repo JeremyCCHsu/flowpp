@@ -1,0 +1,5 @@
+torch>=2.10
+torchvision
+tensorboard
+numpy
+pillow
