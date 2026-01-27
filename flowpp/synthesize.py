@@ -44,7 +44,7 @@ def _latent_shape(model, *, channels, img_size, device):
 def main():
     parser = argparse.ArgumentParser(description="Sample a 10x10 grid from a Flow++ checkpoint.")
     parser.add_argument("checkpoint", help="Path to a model_*.pt checkpoint.")
-    parser.add_argument("--out", default="samples_10x10.jpg", help="Output image filename.")
+    parser.add_argument("-o", "--out", default="samples_10x10.jpg", help="Output image filename.")
     parser.add_argument("--n", type=int, default=10, help="Grid side length (default: 10 for 10x10).")
     parser.add_argument("--img-size", type=int, default=32, help="Image size (default: 32).")
     parser.add_argument("--channels", type=int, default=3, help="Image channels (default: 3).")
