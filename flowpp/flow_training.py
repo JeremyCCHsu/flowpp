@@ -68,7 +68,7 @@ class FlowModel(torch.nn.Module):
     @torch.no_grad()
     def sample(self, shape, *, device):
         z = torch.randn(*shape, device=device)
-        x, _ = self.flow.inverse(z, init=False, dropout_p=0.0)
+        x, _ = self.flow.inverse(z, init=False, dropout_p=0.0, verbose=False)
         return x
 
 
