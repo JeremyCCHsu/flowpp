@@ -9,8 +9,8 @@ Dropout 0.2
 
 import tensorflow as tf
 
-from flows.flow_training import train, evaluate
-from flows.flows import (
+from flowpp.flow_training import train, evaluate
+from flowpp.flows import (
     Flow, Compose, Inverse, ImgProc,
     TupleFlip, CheckerboardSplit, ChannelSplit, SpaceToDepth, Norm, Pointwise, MixLogisticAttnCoupling
 )

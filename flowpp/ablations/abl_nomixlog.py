@@ -1,40 +1,28 @@
 """
-Ablation: no attention (replaced with a pointwise MLP, with the same number of parameters)
+Ablation: no mixture of logistics
 
-Params: 31,443,440
+Filters: 108 (to compensate for parameter count)
+Params: 32,045,708
 
 Dropout 0.2
 """
 
 import tensorflow as tf
 
-from flows.flow_training import train, evaluate
-from flows.flows import (
-    conv2d, gated_conv, gaussian_sample_logp, VarConfig, get_var, layernorm, nin, gate,
-    Flow, Compose, Inverse, ImgProc, Sigmoid, MixLogisticCDF, ElemwiseAffine,
-    TupleFlip, CheckerboardSplit, ChannelSplit, SpaceToDepth, Norm, Pointwise
+from flowpp.flow_training import train, evaluate
+from flowpp.flows import (
+    Flow, Compose, Inverse, ImgProc, Sigmoid,
+    TupleFlip, CheckerboardSplit, ChannelSplit, SpaceToDepth, Norm, Pointwise, ElemwiseAffine,
+    conv2d, gated_conv, gated_attn, layernorm, VarConfig, get_var, gaussian_sample_logp
 )
 
 
-def gated_nin(x, *, name, pos_emb, dropout_p, vcfg: VarConfig):
-    with tf.variable_scope(name):
-        bs, height, width, ch = x.shape.as_list()
-        assert pos_emb.shape == [height, width, ch]
-        # Position embeddings
-        c = x + pos_emb[None, :, :, :]
-        c = nin(c, name='proj1', num_units=3 * ch, vcfg=vcfg)
-        assert c.shape == [bs, height, width, 3 * ch]
-        c = tf.reshape(c, [bs, height, width, ch, 3])
-        c1 = tf.reduce_max(c, axis=4)
-        assert c1.shape == [bs, height, width, ch]
-        if dropout_p > 0:
-            c1 = tf.nn.dropout(c1, keep_prob=1. - dropout_p)
-        c2 = nin(c1, name='proj2', num_units=ch * 2, init_scale=0.1, vcfg=vcfg)
-        return x + gate(c2, axis=3)
+class AffineAttnCoupling(Flow):
+    """
+    CDF of mixture of logistics, followed by affine
+    """
 
-
-class MixLogisticCoupling(Flow):
-    def __init__(self, filters, blocks, components, init_scale=0.1):
+    def __init__(self, filters, blocks, heads=4, init_scale=0.1):
         def f(x, *, vcfg: VarConfig, context=None, dropout_p=0., verbose=True):
             if vcfg.init and verbose:
                 # debug stuff
@@ -51,22 +39,15 @@ class MixLogisticCoupling(Flow):
                 with tf.variable_scope(f'block{i_block}'):
                     x = gated_conv(x, name='conv', a=context, use_nin=True, dropout_p=dropout_p, vcfg=vcfg)
                     x = layernorm(x, name='ln1', vcfg=vcfg)
-                    x = gated_nin(x, name='attn', pos_emb=pos_emb, dropout_p=dropout_p, vcfg=vcfg)
+                    x = gated_attn(x, name='attn', pos_emb=pos_emb, heads=heads, dropout_p=dropout_p, vcfg=vcfg)
                     x = layernorm(x, name='ln2', vcfg=vcfg)
+            components = 0  # no mixture of logistics
             x = conv2d(x, name='proj_out', num_units=C * (2 + 3 * components), init_scale=init_scale, vcfg=vcfg)
             assert x.shape == [B, H, W, C * (2 + 3 * components)]
             x = tf.reshape(x, [B, H, W, C, 2 + 3 * components])
-
             s, t = tf.tanh(x[:, :, :, :, 0]), x[:, :, :, :, 1]
-            ml_logits, ml_means, ml_logscales = tf.split(x[:, :, :, :, 2:], 3, axis=4)
             assert s.shape == t.shape == [B, H, W, C]
-            assert ml_logits.shape == ml_means.shape == ml_logscales.shape == [B, H, W, C, components]
-
-            return Compose([
-                MixLogisticCDF(logits=ml_logits, means=ml_means, logscales=ml_logscales),
-                Inverse(Sigmoid()),
-                ElemwiseAffine(scales=tf.exp(s), logscales=s, biases=t),
-            ])
+            return ElemwiseAffine(scales=tf.exp(s), logscales=s, biases=t)
 
         self.template = tf.make_template(self.__class__.__name__, f)
 
@@ -87,10 +68,9 @@ class MixLogisticCoupling(Flow):
         return (cf, out), logd
 
 
-def construct(*, filters, dequant_filters, components, blocks):
-    # see MixLogisticAttnCoupling constructor
-    dequant_coupling_kwargs = dict(filters=dequant_filters, blocks=2, components=components)
-    coupling_kwargs = dict(filters=filters, blocks=blocks, components=components)
+def construct(*, filters, dequant_filters, blocks):
+    dequant_coupling_kwargs = dict(filters=dequant_filters, blocks=2)
+    coupling_kwargs = dict(filters=filters, blocks=blocks)
 
     class Dequant(Flow):
         def __init__(self):
@@ -106,10 +86,10 @@ def construct(*, filters, dequant_filters, components, blocks):
 
             self.dequant_flow = Compose([
                 CheckerboardSplit(),
-                Norm(), Pointwise(), MixLogisticCoupling(**dequant_coupling_kwargs), TupleFlip(),
-                Norm(), Pointwise(), MixLogisticCoupling(**dequant_coupling_kwargs), TupleFlip(),
-                Norm(), Pointwise(), MixLogisticCoupling(**dequant_coupling_kwargs), TupleFlip(),
-                Norm(), Pointwise(), MixLogisticCoupling(**dequant_coupling_kwargs), TupleFlip(),
+                Norm(), Pointwise(), AffineAttnCoupling(**dequant_coupling_kwargs), TupleFlip(),
+                Norm(), Pointwise(), AffineAttnCoupling(**dequant_coupling_kwargs), TupleFlip(),
+                Norm(), Pointwise(), AffineAttnCoupling(**dequant_coupling_kwargs), TupleFlip(),
+                Norm(), Pointwise(), AffineAttnCoupling(**dequant_coupling_kwargs), TupleFlip(),
                 Inverse(CheckerboardSplit()),
                 Sigmoid(),
             ])
@@ -130,23 +110,23 @@ def construct(*, filters, dequant_filters, components, blocks):
         ImgProc(),
 
         CheckerboardSplit(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
         Inverse(CheckerboardSplit()),
 
         SpaceToDepth(),
 
         ChannelSplit(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
         Inverse(ChannelSplit()),
 
         CheckerboardSplit(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
-        Norm(), Pointwise(), MixLogisticCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
+        Norm(), Pointwise(), AffineAttnCoupling(**coupling_kwargs), TupleFlip(),
         Inverse(CheckerboardSplit()),
     ])
     return dequant_flow, flow
@@ -168,13 +148,12 @@ def main():
         return max_lr * (lr_decay ** (step - warmup_steps))
 
     dropout_p = 0.2
-    components = 32  # logistic mixture components
     blocks = 10
-    filters = dequant_filters = 96
+    filters = dequant_filters = 108
     ema_decay = 0.999
 
     def flow_constructor():
-        return construct(filters=filters, dequant_filters=dequant_filters, components=components, blocks=blocks)
+        return construct(filters=filters, dequant_filters=dequant_filters, blocks=blocks)
 
     if args.eval_checkpoint:
         evaluate(flow_constructor=flow_constructor, seed=0, restore_checkpoint=args.eval_checkpoint)
@@ -182,7 +161,7 @@ def main():
 
     train(
         flow_constructor=flow_constructor,
-        logdir=f'~/logs/abl_noattn_fbdq{dequant_filters}_mixlog{components}_blocks{blocks}_f{filters}_lr{max_lr}_drop{dropout_p}',
+        logdir=f'~/logs/abl_nomixlog_fbdq{dequant_filters}_blocks{blocks}_f{filters}_lr{max_lr}_drop{dropout_p}',
         lr_schedule=lr_schedule,
         dropout_p=dropout_p,
         seed=0,
